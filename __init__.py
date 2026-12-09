@@ -110,12 +110,74 @@ def original_image(env):
     return img
 
 
+def _space_names():
+    """The colour space names this Blender's OCIO config offers."""
+    try:
+        return [i.identifier for i in
+                bpy.types.ColorManagedInputColorspaceSettings.bl_rna.properties['name'].enum_items]
+    except Exception:
+        return []
+
+
+def _maths_space(name):
+    """Which of our three RGB spaces a config's colour space name means (studio configs name
+    them their own way: 'ACES - ACEScg', 'Utility - Linear - sRGB', 'lin_rec709')."""
+    if name in A.TO_709:
+        return name
+    n = (name or "").lower()
+    if "acescg" in n or ("ap1" in n and "lin" in n):
+        return 'ACEScg'
+    if "2020" in n and "lin" in n:
+        return 'Linear Rec.2020'
+    return 'Linear Rec.709'
+
+
+def _linear_names(target):
+    """Config names that hold linear RGB in our space `target`, best first."""
+    out = []
+    for n in _space_names():
+        low = n.lower()
+        if any(k in low for k in ("encoded", "gamma", "log", "xyz", "2065", "ap0", "display", "p3", "adobe")):
+            continue
+        if target == 'ACEScg' and _maths_space(n) == 'ACEScg':
+            out.append(n)
+        elif target == 'Linear Rec.2020' and "2020" in low and "lin" in low:
+            out.append(n)
+        elif target == 'Linear Rec.709' and "lin" in low and ("709" in low or "srgb" in low):
+            out.append(n)
+    return out
+
+
+def set_space(cs, scene=None, linear709=False):
+    """Set colour space settings `cs` to linear RGB: the working space, or Rec.709 for files from
+    disk. Works with Blender's own config and with studio OCIO configs; returns False (and leaves
+    Blender's choice) if the config has no such space."""
+    target = 'Linear Rec.709' if linear709 else working_space(scene)
+    tries = []
+    if not linear709:
+        sset = getattr(scene, "setside_h2l", None) if scene is not None else None
+        choice = getattr(sset, "colour_space", 'AUTO') if sset is not None else 'AUTO'
+        actual = getattr(getattr(bpy.data, "colorspace", None), "working_space", None)
+        if choice == 'AUTO' and actual:
+            tries.append(actual)
+    tries += [target] + _linear_names(target)
+    for name in tries:
+        try:
+            cs.name = name
+            return True
+        except TypeError:
+            continue
+    return False
+
+
 def tag_linear(img, scene=None):
     """Mark an image we wrote (working-space RGB) so Blender reads it back unchanged."""
-    try:
-        img.colorspace_settings.name = working_space(scene)
-    except TypeError:
-        img.colorspace_settings.name = 'Linear Rec.709'
+    set_space(img.colorspace_settings, scene)
+
+
+def mark_linear_709(img):
+    """A float image from disk holds linear Rec.709."""
+    set_space(img.colorspace_settings, linear709=True)
 
 
 def image_pixels(img, decode=True):
@@ -168,10 +230,7 @@ def save_linear_exr(rgb, path, scene):
         st.exr_codec = 'ZIP'
         st.color_management = 'OVERRIDE'
         if lcs is not None:
-            try:
-                lcs.name = working_space(scene)                # the file holds working-space RGB
-            except TypeError:
-                lcs.name = 'Linear Rec.709'
+            set_space(lcs, scene)                          # the file holds working-space RGB
         tmp = bpy.data.images.new("setside_h2l_tmp", w, h, alpha=True, float_buffer=True)
         px = np.concatenate([rgb, np.ones((h, w, 1), np.float32)], -1)
         tmp.pixels.foreach_set(px.ravel())
@@ -280,8 +339,14 @@ def working_space(scene=None):
     if choice != 'AUTO':
         return choice
     cs = getattr(bpy.data, "colorspace", None)
-    name = getattr(cs, "working_space", 'Linear Rec.709') if cs is not None else 'Linear Rec.709'
-    return name if name in A.TO_709 else 'Linear Rec.709'
+    if cs is not None and getattr(cs, "working_space", None):
+        return _maths_space(cs.working_space)
+    # Blender 4.x: no Working Space setting. A config without Blender's own linear space is a
+    # studio (ACES) config, whose scene-linear space is ACEScg
+    names = _space_names()
+    if names and 'Linear Rec.709' not in names and any(_maths_space(n) == 'ACEScg' for n in names):
+        return 'ACEScg'
+    return 'Linear Rec.709'
 
 
 def settings(scene):

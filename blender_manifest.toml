@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "setside_hdri_to_lights"
-version = "1.0.0"
+version = "1.0.1"
 name = "Set-Side HDRI to Lights"
 tagline = "Turn the sun and lamps in your HDRI into editable lights"
 maintainer = "Set-Side"
