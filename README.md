@@ -22,7 +22,7 @@ Free and open source (GPL-3.0-or-later). Works with Blender 4.2 LTS and newer, i
 
 | Feature | What it does |
 | --- | --- |
-| Set Up From HDRI | Finds up to 5 bright sources (the sun first) and makes a light for each: a sun lamp for the sun, area lights for lamps, windows and softboxes. |
+| Set Up From HDRI | Finds up to 5 bright sources (the strongest first) and makes a light for each: a sun lamp for the sun, area lights for lamps, windows and softboxes. |
 | Sources taken out | Each source is painted out of a copy of the HDRI stored in your .blend, so nothing is lit twice. Your HDRI file isn't touched. |
 | Measured colour | Each light gets the source's colour temperature. |
 | Strength, Shadow Softness, Warmth | Brightness of the HDRI and lights together; size of the lights (sharper or softer shadows, same light); warmer or cooler overall. |
