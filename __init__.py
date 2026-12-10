@@ -424,6 +424,8 @@ def refresh(scene):
     Each light keeps what the HDRI measured: its direction, its angular size and the
     light it gives at the capture point (irradiance). Whatever its distance, it is sized
     to look as big as it did, and powered to give the same light at the capture point."""
+    if _label_handle is None:
+        update_label_handler()          # the first refresh after lights are made
     rig = find_rig(scene)
     if not rig:
         return
@@ -644,7 +646,7 @@ class SETSIDE_H2L_Settings(bpy.types.PropertyGroup):
     collection: bpy.props.PointerProperty(type=bpy.types.Collection, options={'HIDDEN'},
                                           description="This scene's HDRI Lights collection")
     show_labels: bpy.props.BoolProperty(
-        name="Labels in Viewport", default=True,
+        name="Labels in Viewport", default=True, update=lambda self, ctx: update_label_handler(),
         description="Show each light's number, colour temperature and distance next to it in the viewport")
     warmth: bpy.props.FloatProperty(
         name="Warmth", default=0.0, min=-1.0, max=1.0, update=_refresh,
@@ -727,6 +729,7 @@ def clear_rig(scene, put_back=True):
     shared = col is not None and sum(1 for o in bpy.data.scenes if col.name in o.collection.children) > 1
     if col is not None and not col.objects and not col.children and not shared:
         bpy.data.collections.remove(col)        # a Linked Copy scene still uses it otherwise
+    update_label_handler()
 
 
 
@@ -813,6 +816,7 @@ class SETSIDE_OT_hdri_to_lights(bpy.types.Operator):
         warn = mapping_warning(mp)
         col = get_collection(scene)
         rig = bpy.data.objects.new(RIG_NAME, None)
+        bpy.app.timers.register(update_label_handler, first_interval=0.0)
         rig.empty_display_type = 'SPHERE'
         rig.empty_display_size = 2.0
         col.objects.link(rig)
@@ -1109,6 +1113,24 @@ def draw_distance(layout, ob):
 _label_handle = None
 
 
+def update_label_handler():
+    """Draw labels only while some scene has extracted lights with labels on: otherwise no
+    handler runs in the viewport at all."""
+    global _label_handle
+    want = any(hasattr(sc, "setside_h2l") and settings(sc).show_labels and find_rig(sc) is not None
+               for sc in bpy.data.scenes)
+    if want and _label_handle is None:
+        _label_handle = bpy.types.SpaceView3D.draw_handler_add(draw_labels, (), 'WINDOW', 'POST_PIXEL')
+    elif not want and _label_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_label_handle, 'WINDOW')
+        _label_handle = None
+
+
+@bpy.app.handlers.persistent
+def _labels_after_load(*args):
+    update_label_handler()
+
+
 def light_label(ob):
     k = ob.get("kelvin", 0)
     col = f"{k} K" if k else "colour"
@@ -1296,46 +1318,35 @@ _active = False
 _parked = False
 
 
-def _other_edition():
-    import sys
-    for m in list(sys.modules.values()):
-        d = getattr(m, "__dict__", None)        # look in the module itself: some modules answer any name
-        if isinstance(d, dict) and d.get("_SETSIDE_H2L") is True and d.get("EDITION", EDITION) != EDITION:
-            return m
-    return None
+def register():
+    global _active
+    _active = True
+    _register()
+
+
+def unregister():
+    global _active
+    if not _active:
+        return
+    _active = False
+    _unregister()
 
 
 _SETSIDE_H2L = True
 
 
-def register():
-    global _active
-    other = _other_edition()
-    if EDITION == "free" and other is not None and getattr(other, "_active", False):
-        global _parked
-        _parked = True           # Pro hands back to us if it is switched off
-        print("SetSide HDRI to Lights: the Pro edition is enabled, so the Free edition stays off")
-        return
-    if EDITION == "pro" and other is not None and getattr(other, "_active", False):
-        other.unregister()
-        other._parked = True
-        print("SetSide HDRI to Lights: Pro is taking over from the Free edition")
-    _active = True
-    _register()
-
-
 def _register():
     for c in classes:
         bpy.utils.register_class(c)
-    global _label_handle
-    if _label_handle is None:
-        _label_handle = bpy.types.SpaceView3D.draw_handler_add(draw_labels, (), 'WINDOW', 'POST_PIXEL')
+    if _labels_after_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_labels_after_load)
     kc = bpy.context.window_manager.keyconfigs.addon if bpy.context.window_manager else None
     if kc:
         km = kc.keymaps.new(name="Image", space_type='IMAGE_EDITOR')
         kmi = km.keymap_items.new(SETSIDE_OT_h2l_pick.bl_idname, 'LEFTMOUSE', 'PRESS', ctrl=True, shift=True)
         addon_keymaps.append((km, kmi))
     bpy.types.Scene.setside_h2l = bpy.props.PointerProperty(type=SETSIDE_H2L_Settings)
+    bpy.app.timers.register(update_label_handler, first_interval=0.0)   # a file already open
     bpy.types.Object.setside_h2l_far = bpy.props.BoolProperty(
         name="Far", default=True, update=_light_changed,
         description="Keep this light infinitely far away, like the sun")
@@ -1346,20 +1357,6 @@ def _register():
                     "changed so it gives the same light there, and falls off naturally elsewhere")
 
 
-def unregister():
-    global _active
-    if not _active:
-        return
-    _active = False
-    _unregister()
-    other = _other_edition()
-    if EDITION == "pro" and other is not None and getattr(other, "_parked", False) \
-            and other.__name__ in bpy.context.preferences.addons:
-        other._parked = False
-        try:
-            other.register()        # give the scene back to the Free edition
-        except Exception as e:
-            print("SetSide HDRI to Lights: couldn't re-enable the Free edition:", e)
 
 
 def _unregister():
@@ -1367,6 +1364,10 @@ def _unregister():
     if _label_handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_label_handle, 'WINDOW')
         _label_handle = None
+    if bpy.app.timers.is_registered(update_label_handler):
+        bpy.app.timers.unregister(update_label_handler)
+    if _labels_after_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_labels_after_load)
     for km, kmi in addon_keymaps:
         try:
             km.keymap_items.remove(kmi)
